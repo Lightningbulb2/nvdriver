@@ -1155,6 +1155,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                         kernel: true,
                         phys_only: false,
                         userd_cookie: 0,
+                        window: (0, 0),
                     });
                     return status::OK;
                 }
@@ -1201,6 +1202,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     kernel: false,
                     phys_only: false,
                     userd_cookie: 0,
+                    window: (0, 0),
                 });
                 status::OK
             }
@@ -1210,6 +1212,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     return status::INVALID_BASE;
                 };
                 let phys_only = is_kernel && (sent & 0x4000) != 0;
+                let mut window = (0, 0);
                 let (address, userd_cookie) = if seg_avail < length {
                     if is_kernel || userd_block.is_some() {
                         return status::NOT_SUPPORTED;
@@ -1238,15 +1241,25 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                         Ok(values) => values,
                         Err(status) => return status,
                     }
-                } else if phys_only {
-                    match os.kernel_video_phys(object.gpu, phys, length) {
-                        Ok(address) => (address, 0),
-                        Err(status) => return status,
-                    }
                 } else if is_kernel {
-                    match os.kernel_map_video(object.gpu, phys, length) {
-                        Ok(address) => (address, 0),
+                    let at = match os.take_video_window(object.gpu, phys, length) {
+                        Ok(at) => at,
                         Err(status) => return status,
+                    };
+                    let mapped = if phys_only {
+                        os.kernel_video_phys(object.gpu, at, length)
+                    } else {
+                        os.kernel_map_video(object.gpu, at, length)
+                    };
+                    match mapped {
+                        Ok(address) => {
+                            window = (at, length);
+                            (address, 0)
+                        }
+                        Err(status) => {
+                            os.give_video_window(object.gpu, at, length);
+                            return status;
+                        }
                     }
                 } else {
                     match os.map_video(object.gpu, phys, length, descriptor) {
@@ -1270,9 +1283,16 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     kernel: is_kernel,
                     phys_only,
                     userd_cookie,
+                    window,
                 }) {
                     if userd_cookie != 0 {
                         os.unmap_pascal_userd(userd_cookie);
+                    }
+                    if window.1 != 0 {
+                        if !phys_only {
+                            os.kernel_unmap_io(address);
+                        }
+                        os.give_video_window(object.gpu, window.0, window.1);
                     }
                     return error;
                 }
@@ -1314,6 +1334,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     kernel: is_kernel,
                     phys_only: false,
                     userd_cookie: 0,
+                    window: (0, 0),
                 });
                 status::OK
             }
@@ -1351,6 +1372,9 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 if is_kernel {
                     if !mapping.phys_only {
                         os.kernel_unmap_io(mapping.address);
+                    }
+                    if mapping.window.1 != 0 {
+                        os.give_video_window(gpu, mapping.window.0, mapping.window.1);
                     }
                 } else {
                     os.unmap_video(gpu, mapping.address);
@@ -2240,6 +2264,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                 kernel: true,
                 phys_only: false,
                 userd_cookie: 0,
+                window: (0, 0),
             });
             return status::OK;
         }
@@ -2278,6 +2303,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
             kernel: false,
             phys_only: false,
             userd_cookie: 0,
+            window: (0, 0),
         });
         status::OK
     }

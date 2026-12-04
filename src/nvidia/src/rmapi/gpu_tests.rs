@@ -6295,6 +6295,7 @@ fn semsurf_ref_memory_dup_and_kernel_bar1_phys_map() {
         next_tok: u64,
         sem_buf: [u8; 4096],
         unmapped_io: u32,
+        windows: u32,
     }
     impl OsMemory for TestOs {
         fn alloc_pages(
@@ -6365,6 +6366,15 @@ fn semsurf_ref_memory_dup_and_kernel_bar1_phys_map() {
         ) -> Result<u64, NvStatus> {
             Ok(0xffff_8880_0000_0000 + (pages << 12) + offset)
         }
+        // A short BAR1 shows video memory somewhere else than 1:1.
+        fn take_video_window(&mut self, _: u32, phys: u64, _: u64) -> Result<u64, NvStatus> {
+            self.windows += 1;
+            Ok(phys + 0x20_0000)
+        }
+        fn give_video_window(&mut self, _: u32, _: u64, length: u64) {
+            assert_eq!(length, 0x1_0000);
+            self.windows -= 1;
+        }
         fn kernel_video_phys(&mut self, _: u32, offset: u64, _: u64) -> Result<u64, NvStatus> {
             Ok(0x60_0000_0000 + offset)
         }
@@ -6413,6 +6423,7 @@ fn semsurf_ref_memory_dup_and_kernel_bar1_phys_map() {
         next_tok: 0,
         sem_buf: [0u8; 4096],
         unmapped_io: 0,
+        windows: 0,
     };
     let mut engine = NoEngine;
     let mut writes = UserWrites::default();
@@ -6944,7 +6955,8 @@ fn semsurf_ref_memory_dup_and_kernel_bar1_phys_map() {
         memory::Backing::Video { offset, .. } => offset,
         other => panic!("expected Video backing for 0x205, got {other:?}"),
     };
-    assert_eq!(phys, 0x60_0000_0000 + vid_off);
+    assert_eq!(phys, 0x60_0000_0000 + vid_off + 0x20_0000);
+    assert_eq!(os.windows, 1);
 
     let mut unmap_top = [0u8; 32];
     unmap_top[0..4].copy_from_slice(&kclient.to_le_bytes());
@@ -6963,6 +6975,35 @@ fn semsurf_ref_memory_dup_and_kernel_bar1_phys_map() {
     );
     assert_eq!(u32::from_le_bytes(unmap_top[24..28].try_into().unwrap()), 0);
     assert_eq!(os.unmapped_io, 0);
+    assert_eq!(os.windows, 0);
+
+    // The part of BAR1 is also given back when the memory is freed while it is mapped.
+    exec(
+        &mut node,
+        &mut os,
+        &mut engine,
+        kern,
+        escape::RM_MAP_MEMORY,
+        &mut map_top,
+        &mut [],
+        &mut writes,
+    );
+    assert_eq!(os.windows, 1);
+    let mut free_vid = [0u8; 16];
+    free_vid[0..4].copy_from_slice(&kclient.to_le_bytes());
+    free_vid[4..8].copy_from_slice(&0x201u32.to_le_bytes());
+    free_vid[8..12].copy_from_slice(&0x205u32.to_le_bytes());
+    exec(
+        &mut node,
+        &mut os,
+        &mut engine,
+        kern,
+        escape::RM_FREE,
+        &mut free_vid,
+        &mut [],
+        &mut writes,
+    );
+    assert_eq!(os.windows, 0);
 
     // NVOS32_TYPE_DEPTH (kind=1): plain request with attr=0 is refused (0x1f), while
     // GNOME Shell's 4K Z24S8 depth buffer (attr=0x000a2004, DEPTH_32 + ZS_PACKING=1)
