@@ -236,22 +236,34 @@ impl<T, const CAP: usize, A: RmAlloc> Slab<T, CAP, A> {
             self.free_hint = idx + 1;
             return Some(idx);
         }
+        // Slots that were cleared in place (`*slot = None`) are behind the hint. They are looked for before the slab
+        // doubles, so it stays within twice the most slots ever in use, at O(1) amortized.
+        let mut searched = false;
+        if len.is_power_of_two() {
+            if let Some(idx) = self.free_before(hint) {
+                return Some(idx);
+            }
+            searched = true;
+        }
         if CAP == 0 || len < CAP {
             if let Some(idx) = self.slots.push_none() {
                 self.free_hint = idx + 1;
                 return Some(idx);
             }
         }
-        if hint > 0 {
-            if let Some(idx) = self.slots.as_slice()[..hint]
-                .iter()
-                .position(Option::is_none)
-            {
-                self.free_hint = idx + 1;
-                return Some(idx);
-            }
+        if searched {
+            return None;
         }
-        None
+        self.free_before(hint)
+    }
+
+    /// The first free slot before `hint`, which then becomes the start of the next search.
+    fn free_before(&mut self, hint: usize) -> Option<usize> {
+        let idx = self.slots.as_slice()[..hint]
+            .iter()
+            .position(Option::is_none)?;
+        self.free_hint = idx + 1;
+        Some(idx)
     }
 
     /// Removes and returns the value at `idx`, updating the O(1) free-slot hint.
@@ -527,5 +539,47 @@ impl<A: RmAlloc> HandleIndex<A> {
             cur = self.next[slot];
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_cleared_in_place_are_reused() {
+        // One at a time, as the waiter of a fence that signals before the next one is made.
+        let mut slab: Slab<u32> = Slab::new();
+        for value in 0..1000 {
+            let idx = slab.insert(value).unwrap();
+            assert_eq!(slab[idx], Some(value));
+            slab[idx] = None;
+        }
+        assert_eq!(slab.len(), 1);
+
+        // Up to 100 in use, the oldest cleared first.
+        let mut slab: Slab<u32> = Slab::new();
+        for value in 0..10_000u32 {
+            slab.insert(value).unwrap();
+            for slot in slab.iter_mut() {
+                if slot.is_some_and(|old| old + 100 <= value) {
+                    *slot = None;
+                }
+            }
+        }
+        assert_eq!(slab.count(), 100);
+        assert!(slab.len() <= 128, "{}", slab.len());
+    }
+
+    #[test]
+    fn a_full_capped_slab_refuses_and_reuses() {
+        let mut slab: Slab<u32, 4> = Slab::new();
+        for value in 0..4 {
+            assert!(slab.insert(value).is_some());
+        }
+        assert_eq!(slab.insert(4), None);
+        slab[1] = None;
+        assert_eq!(slab.insert(5), Some(1));
+        assert_eq!(slab.insert(6), None);
     }
 }
