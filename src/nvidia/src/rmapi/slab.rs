@@ -153,6 +153,8 @@ pub struct Slab<T, const CAP: usize = 0, A: RmAlloc = DefaultAlloc> {
     slots: A::Slots<T>,
     /// Next slot index likely to be free (O(1) allocation when removals use `clear_slot`).
     free_hint: usize,
+    /// Allocations since `alloc_slot` last looked behind `free_hint`.
+    since_search: usize,
 }
 
 impl<T, const CAP: usize, A: RmAlloc> Default for Slab<T, CAP, A> {
@@ -166,6 +168,7 @@ impl<T, const CAP: usize, A: RmAlloc> Slab<T, CAP, A> {
         Self {
             slots: A::Slots::<T>::EMPTY,
             free_hint: 0,
+            since_search: 0,
         }
     }
 
@@ -228,6 +231,7 @@ impl<T, const CAP: usize, A: RmAlloc> Slab<T, CAP, A> {
     pub fn alloc_slot(&mut self) -> Option<usize> {
         let len = self.slots.as_slice().len();
         let hint = self.free_hint.min(len);
+        self.since_search += 1;
         if let Some(rel) = self.slots.as_slice()[hint..]
             .iter()
             .position(Option::is_none)
@@ -236,14 +240,15 @@ impl<T, const CAP: usize, A: RmAlloc> Slab<T, CAP, A> {
             self.free_hint = idx + 1;
             return Some(idx);
         }
-        // Slots that were cleared in place (`*slot = None`) are behind the hint. They are looked for before the slab
-        // doubles, so it stays within twice the most slots ever in use, at O(1) amortized.
-        let mut searched = false;
-        if len.is_power_of_two() {
+        // Slots that were cleared in place (`*slot = None`) are behind the hint. Looking for them costs up to `len`, so
+        // it waits until half as many allocations were made since the last time: O(1) amortized, and the slab stays
+        // within twice the most slots ever in use.
+        let search = self.since_search > len / 2;
+        if search {
+            self.since_search = 0;
             if let Some(idx) = self.free_before(hint) {
                 return Some(idx);
             }
-            searched = true;
         }
         if CAP == 0 || len < CAP {
             if let Some(idx) = self.slots.push_none() {
@@ -251,7 +256,7 @@ impl<T, const CAP: usize, A: RmAlloc> Slab<T, CAP, A> {
                 return Some(idx);
             }
         }
-        if searched {
+        if search {
             return None;
         }
         self.free_before(hint)
@@ -568,7 +573,25 @@ mod tests {
             }
         }
         assert_eq!(slab.count(), 100);
-        assert!(slab.len() <= 128, "{}", slab.len());
+        assert!(slab.len() <= 200, "{}", slab.len());
+    }
+
+    #[test]
+    fn a_nearly_full_slab_is_not_searched_every_time() {
+        let mut slab: Slab<u32> = Slab::new();
+        for value in 0..1024 {
+            slab.insert(value).unwrap();
+        }
+        // The last slot is cleared in place and replaced. An index that does not go up means a search from the start.
+        let (mut last, mut searches) = (1023, 0);
+        for value in 0..10_000 {
+            slab[last] = None;
+            let idx = slab.insert(value).unwrap();
+            searches += usize::from(idx <= last);
+            last = idx;
+        }
+        assert!(searches <= 20, "{searches}");
+        assert!(slab.len() <= 2048, "{}", slab.len());
     }
 
     #[test]
