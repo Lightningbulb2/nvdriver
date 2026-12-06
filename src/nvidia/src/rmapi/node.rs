@@ -3356,6 +3356,7 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
                     os_record,
                     order: 0,
                     failed_poll: 0,
+                    picked_pass: 0,
                 };
                 if !self.classes.add_semsurf_waiter(waiter) {
                     return status::NO_MEMORY;
