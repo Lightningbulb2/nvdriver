@@ -1193,6 +1193,9 @@ pub struct Channel {
     /// This channel's slot was allocated from the bound Pascal BAR1 VRAM pool.
     pub pascal_bar1_userd: bool,
     pub userd_base: u64,
+    /// Framebuffer address just past the client allocation that holds USERD (0 when the
+    /// driver assigned USERD): a CPU mapping of the channel does not reach beyond it.
+    pub userd_end: u64,
     pub userd: u64,
     pub userd_aperture: Aperture,
     /// Backing OS page token for `Aperture::SystemCoherent` USERD (0 otherwise).
@@ -2089,6 +2092,7 @@ impl<A: RmAlloc> Table<A> {
         let userd_memory = word(request.params, 0x20);
         let userd_offset = quad(request.params, 0x40);
         let mut pascal_bar1_userd = false;
+        let mut userd_end = 0;
         let (base, userd, userd_aperture, userd_memory, userd_pages, userd_sysmem) = if userd_memory
             == 0
         {
@@ -2133,6 +2137,7 @@ impl<A: RmAlloc> Table<A> {
                         cleanup_rm_group(self, engine);
                         return status::INVALID_ADDRESS;
                     };
+                    userd_end = base.saturating_add(memory.size);
                     (base, addr, Aperture::Video, memory.handle, 0, None)
                 }
                 Backing::System {
@@ -2283,6 +2288,7 @@ impl<A: RmAlloc> Table<A> {
             internal_userd: userd_memory == 0,
             pascal_bar1_userd,
             userd_base: base,
+            userd_end,
             userd,
             userd_aperture,
             userd_pages,
@@ -4989,6 +4995,7 @@ mod unit_tests {
                 },
                 userd_memory: 0,
                 userd_base: 0,
+                userd_end: 0,
                 userd: 0,
                 userd_aperture: Aperture::Video,
                 userd_pages: 0,
@@ -5263,6 +5270,7 @@ mod unit_tests {
             internal_userd: false,
             pascal_bar1_userd: false,
             userd_base: 0,
+            userd_end: 0,
             userd: 0,
             userd_aperture: Aperture::Video,
             userd_pages: 0,
@@ -5479,6 +5487,7 @@ mod unit_tests {
             internal_userd: false,
             pascal_bar1_userd: false,
             userd_base: 0,
+            userd_end: 0,
             userd: 0,
             userd_aperture: Aperture::Video,
             userd_pages: 0,
@@ -5707,6 +5716,7 @@ mod unit_tests {
                 internal_userd: false,
                 pascal_bar1_userd: false,
                 userd_base: 0,
+                userd_end: 0,
                 userd: 0,
                 userd_aperture: Aperture::Video,
                 userd_pages: 0,
@@ -5950,6 +5960,7 @@ mod unit_tests {
             internal_userd: false,
             pascal_bar1_userd: false,
             userd_base: 0,
+            userd_end: 0,
             userd: 0,
             userd_aperture: Aperture::Video,
             userd_pages: 0,
@@ -6026,6 +6037,7 @@ mod unit_tests {
             internal_userd: false,
             pascal_bar1_userd: false,
             userd_base: 0,
+            userd_end: 0,
             userd: 0,
             userd_aperture: Aperture::Video,
             userd_pages: 0,
@@ -6363,6 +6375,7 @@ mod unit_tests {
             internal_userd: false,
             pascal_bar1_userd: false,
             userd_base: 0,
+            userd_end: 0,
             userd: 0x8100_0000,
             userd_aperture: Aperture::SystemCoherent,
             userd_pages: 0x77,
@@ -6404,6 +6417,7 @@ mod unit_tests {
             internal_userd: false,
             pascal_bar1_userd: false,
             userd_base: 0x88_0000,
+            userd_end: 0,
             userd: 0x88_0000,
             userd_aperture: Aperture::Video,
             userd_pages: 0,
